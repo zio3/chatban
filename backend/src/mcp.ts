@@ -115,11 +115,24 @@ function currentProject() {
  *  **使い方を間違え続けているツールが「呼ばれていない」に見える**のが一番まずい。
  *  引数の requestId は JSON-RPC の id。**バッチで複数の呼び出しが1リクエストに入る**ので、
  *  「届いたかどうか」は真偽値ではなく id ごとに持つ必要がある (Codexレビュー P2) */
+/** #284: 1回の呼び出しの引数に入ってよい「配列の要素 + オブジェクトの項目」の合計。
+ *
+ * **SDK の初期値は無制限**で、版を上げただけでは効かない (CVE-2026-111768。巨大な配列を
+ * 検査させてメモリを使い切らせる)。ここで指定して初めて、スキーマの検査より前に弾かれる。
+ *
+ * 値の根拠: 手元の記録 (2026-08-08 から 08-28) で最大だったのは `ids[24]` / `updates[7]` / `cards[5]` で、
+ * 合計しても100に届かない。1万は「1000枚を8項目ずつ一括登録」「5000枚の並べ替え」が通る大きさで、
+ * 普段の使い方の100倍を超える余裕がある。検査する側には軽い数。 */
+export const MCP_MAX_TOOL_INPUT_ELEMENTS = 10_000;
+
 export function buildMcpServer(
   onEvent: (kind: ViewEvent) => void,
   onToolHandled?: (requestId: unknown) => void
 ): McpServer {
-  const server = new McpServer({ name: "chatban", version: "0.1.0" });
+  const server = new McpServer(
+    { name: "chatban", version: "0.1.0" },
+    { maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS }
+  );
 
   // #247: **記録の絞り口はここ1つ。**ハンドラ10個に個別に入れない (#245 と同じ形 —
   // 入口ごとに書くと必ずズレる)。`registerTool` そのものを包むので、**下の登録は1文字も変わらず、

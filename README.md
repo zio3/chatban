@@ -101,7 +101,7 @@ AIに何をさせないか (権限境界) と、割り切った部分は [docs/s
 
 ## 起動方法
 
-前提: **Node.js 20+** と、**いずれか1つ**のLLM接続先(OpenAI / Anthropic / OrcaRouter)。それ以外に入れておくものはありません。
+前提: **Node.js 22+** と、**いずれか1つ**のLLM接続先(OpenAI / Anthropic / OrcaRouter)。それ以外に入れておくものはありません。
 
 **確かめたのは Windows と Linux です。**Linux は WSL2 (Ubuntu / Node 22) で、clone から起動案内までを実際に通しました。**macOS は手元に実機が無いので未確認です** — コマンドは Linux と同じはずですが、「同じはず」と書いてあるだけだと思って読んでください。
 
@@ -248,7 +248,7 @@ cd backend && npx tsx scripts/check-config.ts && cd ..
 
 | 症状 | 原因 |
 |---|---|
-| `node: command not found` / `'node' は認識されていません` | Node.js が入っていません。https://nodejs.org から入れます(20以上)。入れ直したらターミナルを開き直してください(PATHが反映されません) |
+| `node: command not found` / `'node' は認識されていません` | Node.js が入っていません。https://nodejs.org から入れます(22以上)。入れ直したらターミナルを開き直してください(PATHが反映されません) |
 | `npm install` が途中で失敗する | ネットワークかプロキシです。`setup.mjs` は npm の出力をそのまま流すので、その行が原因です。直したら `node setup.mjs` をもう一度走らせれば、済んだところは飛ばします |
 | カードが生えない・「考え中…」のまま止まる | `node setup.mjs --check` を実行します。**ここが通るならキーと宛先は正しい**ので、ブラウザの再読み込みとサーバー側のログ(`backend/logs/`)を見ます |
 | 画面は開くが、チャットだけ失敗する | `backend/config.json` が無い。設定はLLMを使う操作で初めて要求されるので、起動そのものは通ります |

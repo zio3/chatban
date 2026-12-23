@@ -31,7 +31,7 @@ const LANES: never[] = [];
 
 /** Zod のオブジェクトから「キー名 → 必須か」を取り出す */
 function zodKeys(schema: any): Map<string, boolean> {
-  const shape = schema.shape ?? schema._def?.shape?.();
+  const shape = schema.shape;
   const out = new Map<string, boolean>();
   for (const [k, v] of Object.entries<any>(shape)) {
     out.set(k, !v.isOptional());
@@ -41,7 +41,7 @@ function zodKeys(schema: any): Map<string, boolean> {
 
 /** 配列の要素スキーマ (`z.array(...)` の中身) */
 function itemSchema(schema: any): any {
-  return schema._def?.type ?? schema.element;
+  return schema.element;
 }
 
 /** JSON Schema のオブジェクトから同じものを取り出す */

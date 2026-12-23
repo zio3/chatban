@@ -126,8 +126,15 @@ export function buildMcpServer(
   // 引数の型がスキーマから付くのも保たれる** (包む関数を挟むと、そこで型が any に落ちる)。
   // 残すのはツール名・通ったか・引数の**キー名**・所要時間。**値は許可した項目だけ** (理由は mcpLog.ts)
   const registerTool = server.registerTool.bind(server) as (n: string, c: any, cb: any) => unknown;
+  // #285: **引数の一番外側は strictObject にして渡す。**zod 3 の頃は素の形を渡すだけで、
+  // 見せる契約に `additionalProperties: false` が付いていた。zod 4 ではそれが付かなくなり、
+  // **知らない引数を送っても、契約の上では止まらず黙って捨てられる**形に変わる。
+  // 見せる契約を変えないためにここで締める (内蔵チャット側は元から strictObject。toolArgs.ts)。
+  // 型は下の登録が渡す素の形から付くので、ここで包んでも変わらない
+  const strict = (config: any) =>
+    config?.inputSchema ? { ...config, inputSchema: z.strictObject(config.inputSchema) } : config;
   server.registerTool = ((name: string, config: any, cb: any) =>
-    registerTool(name, config, async (args: any, extra: any) => {
+    registerTool(name, strict(config), async (args: any, extra: any) => {
       const started = Date.now();
       let outcome = "ok";
       try {

@@ -286,7 +286,9 @@ cd backend && npx tsx scripts/check-config.ts && cd ..
 
 `config.json` は `.gitignore` 済みです(キーを含むため)。**設定を人に見せる予定があるなら** `apiKey` の代わりに `apiKeyFile` を使うと、ファイルを貼ってもキーが写りません。
 
-環境変数で決めるのは、プロバイダと関係のないものだけです: `PORT` / `CHATBAN_DATA_DIR` / `CHATBAN_ALLOWED_ORIGINS`。
+環境変数で決めるのは、プロバイダと関係のないものだけです: `PORT` / `CHATBAN_DATA_DIR` / `CHATBAN_ALLOWED_ORIGINS`、
+それにチャットの上限 `CHATBAN_CHAT_MAX_CONCURRENT` (同時に処理する数。既定3) と `CHATBAN_CHAT_MAX_PER_MINUTE` (1分に受け付ける数。既定20)。
+上限はサーバー全体で1つで、超えると429で断ります。**既定値は仮のもの**です。
 
 ## プロジェクト
 

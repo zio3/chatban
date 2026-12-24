@@ -343,6 +343,22 @@ async function mcp(tool: string, args: unknown): Promise<any> {
   return JSON.parse(JSON.parse(line).result.content[0].text);
 }
 
+/** 断られる呼び出し用。`mcp()` は結果の本文を JSON として読むので、SDK が断った文面 (JSON ではない) は読めない */
+async function mcpRefusal(tool: string, args: unknown): Promise<{ isError: boolean; text: string }> {
+  const res = await fetch(`${API}/mcp/1`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+  });
+  const line = (await res.text())
+    .split("\n")
+    .map((l) => l.replace(/^data: /, "").trim())
+    .filter((l) => l.startsWith("{"))
+    .pop()!;
+  const result = JSON.parse(line).result;
+  return { isError: result?.isError === true, text: result?.content?.[0]?.text ?? "" };
+}
+
 /** MCPの道具一覧 (契約そのもの)。同じ取り出しが3か所に書かれていたのでここへ寄せた */
 async function mcpToolList(): Promise<any[]> {
   const res = await fetch(`${API}/mcp/1`, {
@@ -1578,7 +1594,7 @@ test("ゴミ箱に入れると検収の印が落ちる (古い確認のままDon
     body: JSON.stringify({ checked: true }),
   });
   const checkedAt = async () =>
-    (await mcp("query_log", { scope: "audit", sql: `SELECT checked_at FROM cards WHERE id=${id}` }))
+    (await mcp("query_log", { sql: `SELECT checked_at FROM cards WHERE id=${id}` }))
       .rows[0].checked_at;
   expect(await checkedAt(), "検収の印が付いていない").toBeTruthy();
 
@@ -1625,7 +1641,7 @@ test("ゴミ箱に入れると検収の印が落ちる (古い確認のままDon
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids: [id] }),
   });
-  const after = await mcp("query_log", { scope: "audit", sql: `SELECT status FROM cards WHERE id=${id}` });
+  const after = await mcp("query_log", { sql: `SELECT status FROM cards WHERE id=${id}` });
   expect(res.ok).toBe(true); // 一括検収そのものは成功で返る (条件を満たす件だけ通す)
   expect(after.rows[0].status, "未検収なのにDoneへ入った").not.toBe("done");
 });
@@ -1658,7 +1674,6 @@ test("期限は登録時にも保存される (弾くだけ足して保存を忘
     body: JSON.stringify({ due: "" }),
   });
   const row = await mcp("query_log", {
-    scope: "audit",
     // 別名に notNull は使えない (SQLite の予約語 NOTNULL とぶつかって構文エラーになる)
     sql: `SELECT due, (due IS NOT NULL) AS has_due FROM cards WHERE id=${created.id}`,
   });
@@ -1682,7 +1697,6 @@ test("期限の形式が違うとその指定だけ捨てて名指しで返す (
   expect(r.note).toContain("期限の形式");
 
   const row = await mcp("query_log", {
-    scope: "audit",
     sql: `SELECT due, summary FROM cards WHERE id=${id}`,
   });
   expect(row.rows[0].due, "暦に無い日付が保存された").toBeFalsy();
@@ -1691,7 +1705,7 @@ test("期限の形式が違うとその指定だけ捨てて名指しで返す (
   // 正しい形式は通る (弾きすぎていないことの確認)
   const ok = await mcp("update_cards", { updates: [{ id, due: "2026-08-17" }] });
   expect(ok.badDue).toBeUndefined();
-  expect((await mcp("query_log", { scope: "audit", sql: `SELECT due FROM cards WHERE id=${id}` })).rows[0].due)
+  expect((await mcp("query_log", { sql: `SELECT due FROM cards WHERE id=${id}` })).rows[0].due)
     .toBe("2026-08-17");
 });
 
@@ -1710,10 +1724,12 @@ test("検索の絞り込みは引数ではなくSQLへ案内する (#176)", asyn
   expect(wideIds).toContain(hit);
   expect(wideIds, "本文で当たるものが出ていない (前提が崩れている)").toContain(noise);
 
-  // **絞り込みの引数は持たない。**足しかけた title_only は撤回した (#91 と同じ判断) —
-  // 渡しても黙って無視される (=引数で絞れると思わせない) ことを固定する
-  const ignored = await mcp("search_cards", { terms: ["スクリーンショット"], title_only: true });
-  expect(ignored.hits.map((h: any) => h.id), "絞り込みの引数が生きている").toContain(noise);
+  // **絞り込みの引数は持たない。**足しかけた title_only は撤回した (#91 と同じ判断)。
+  // #285 までは渡しても黙って無視していたが、いまは**名指しで断る** (内蔵チャット側と同じ扱い)。
+  // どちらでも「引数で絞れると思わせない」は同じで、断るほうは間違いに気づける
+  const refused = await mcpRefusal("search_cards", { terms: ["スクリーンショット"], title_only: true });
+  expect(refused.isError, "絞り込みの引数が通っている").toBe(true);
+  expect(refused.text, "どの引数が余計かが分からない").toContain("title_only");
 
   // 代わりに契約がSQLへ案内していること。案内が消えたら、絞りたいエージェントは
   // 引数を探して見つからず、広い結果を読み直すことになる
@@ -1724,7 +1740,6 @@ test("検索の絞り込みは引数ではなくSQLへ案内する (#176)", asyn
 
   // **案内した先が実際に効くことまで確かめる。**手順を書くだけでなく通してみる
   const narrowed = await mcp("query_log", {
-    scope: "audit",
     sql: "SELECT id, title FROM live_cards WHERE title LIKE '%スクリーンショット%'",
   });
   const narrowedIds = narrowed.rows.map((r: any) => r.id);
@@ -1742,7 +1757,6 @@ test("live_cards と done_cards に何が入るかは、契約に書いてある
   const review = await createCard("live: reviewのもの", "review");
 
   const live = await mcp("query_log", {
-    scope: "audit",
     sql: `SELECT id, status FROM live_cards WHERE id IN (${todo}, ${inprogress}, ${review})`,
   });
   const ids = live.rows.map((r: any) => r.id);
@@ -1766,21 +1780,18 @@ test("live_cards と done_cards に何が入るかは、契約に書いてある
   });
 
   const done = await mcp("query_log", {
-    scope: "audit",
     sql: `SELECT id, done_day FROM done_cards WHERE id=${review}`,
   });
   expect(done.rows, "確定したのに done_cards に出ていない").toHaveLength(1);
   expect(done.rows[0].done_day, "done_day が空 (date(done_at) が引けていない)").toBeTruthy();
 
   const stillLive = await mcp("query_log", {
-    scope: "audit",
     sql: `SELECT id FROM live_cards WHERE id=${review}`,
   });
   expect(stillLive.rows, "Doneへ確定したカードが live_cards に残っている (契約の記述と違う)").toHaveLength(0);
 
   // 板の Done 列に見えているカードは done_cards の archived=0 で引ける (契約の案内どおり)
   const onBoard = await mcp("query_log", {
-    scope: "audit",
     sql: `SELECT id FROM done_cards WHERE archived=0 AND id=${review}`,
   });
   expect(onBoard.rows, "検収直後のDoneが done_cards の archived=0 に居ない").toHaveLength(1);

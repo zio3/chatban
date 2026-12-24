@@ -24,7 +24,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 /** better-sqlite3 のビルド済みバイナリと、backend/frontend の実装が前提にしている下限 */
-export const MIN_NODE_MAJOR = 20;
+// #285: openai 7 系が Node 22 以上を要求する (engines.node >=22.0.0)。ここだけ 20 のままだと、
+// 案内どおりに入れた人が未サポートの組み合わせで起動することになる
+export const MIN_NODE_MAJOR = 22;
 
 /** 見本 (backend/examples/) と一対一。ここに並べた順で番号が振られる。
  *
@@ -266,7 +268,7 @@ async function main(argv) {
   return 0;
 }
 
-// テストから import したときに main が走らないようにする (Node 20 に import.meta.main は無い)
+// テストから import したときに main が走らないようにする (Node 22 の初期の版に import.meta.main は無い)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).then((code) => process.exit(code));
 }

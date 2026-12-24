@@ -19,9 +19,11 @@ import { fileURLToPath } from "node:url";
 // @ts-ignore -- 型定義の無い .mjs を、テストからだけ読む
 const setup: any = await import("../../setup.mjs");
 
-test("isSupportedNode: Node 20 以上を通す", () => {
+test("isSupportedNode: Node 22 以上を通す (#285: openai 7 系の要件に合わせた)", () => {
   assert.equal(setup.isSupportedNode("v22.16.0"), true);
-  assert.equal(setup.isSupportedNode("v20.0.0"), true);
+  assert.equal(setup.isSupportedNode("v22.0.0"), true);
+  // 20 系は openai 7 系の対象外。通すと未サポートの組み合わせで起動する
+  assert.equal(setup.isSupportedNode("v20.19.0"), false);
   // 接頭辞の v が無い書き方でも判定できる (process.version 以外から渡されたとき)
   assert.equal(setup.isSupportedNode("22.16.0"), true);
   assert.equal(setup.isSupportedNode("v18.20.4"), false);

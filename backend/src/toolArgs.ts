@@ -147,7 +147,7 @@ function readable(e: z.ZodError): string {
   return e.issues
     .slice(0, 5)
     .map((i) => {
-      const at = i.path.length > 0 ? i.path.map((p) => (typeof p === "number" ? `[${p}]` : `.${p}`)).join("") : "引数";
+      const at = i.path.length > 0 ? i.path.map((p) => (typeof p === "number" ? `[${p}]` : `.${String(p)}`)).join("") : "引数";
       const want = "expected" in i ? `${String(i.expected)} で渡してください` : i.message;
       return `${at.replace(/^\./, "")}: ${want}`;
     })

@@ -58,11 +58,11 @@ export function safe(s: unknown, max = MAX_FREE_TEXT): string {
 function contractKeys(): Set<string> {
   const out = new Set<string>();
   const walk = (schema: any) => {
-    const shape = schema?.shape ?? schema?._def?.shape?.();
+    const shape = schema?.shape;
     if (!shape) return;
     for (const [k, v] of Object.entries<any>(shape)) {
       out.add(k);
-      const el = v?._def?.type ?? v?.element; // z.array(...) の中身
+      const el = v?.element; // z.array(...) の中身。#285: 公開の口だけを読む (zod 4 で `_def.type` は種別名の文字列になった)
       if (el) walk(el);
     }
   };

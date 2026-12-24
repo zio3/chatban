@@ -286,7 +286,9 @@ cd backend && npx tsx scripts/check-config.ts && cd ..
 
 `config.json` は `.gitignore` 済みです(キーを含むため)。**設定を人に見せる予定があるなら** `apiKey` の代わりに `apiKeyFile` を使うと、ファイルを貼ってもキーが写りません。
 
-環境変数で決めるのは、プロバイダと関係のないものだけです: `PORT` / `CHATBAN_DATA_DIR` / `CHATBAN_ALLOWED_ORIGINS`。
+環境変数で決めるのは、プロバイダと関係のないものだけです: `PORT` / `CHATBAN_DATA_DIR` / `CHATBAN_ALLOWED_ORIGINS` / `CHATBAN_ALLOWED_HOSTS`。
+
+backendは**知らないホスト名での要求を403 (`forbidden host`) で断ります**。`localhost` / `127.0.0.1` / `[::1]` と、`CHATBAN_ALLOWED_ORIGINS` に書いたオリジンのホスト名は何もしなくても通ります。それ以外の名前で呼ぶとき(例: コンテナの中のエージェントが `host.docker.internal` でMCPに繋ぐ)だけ、`CHATBAN_ALLOWED_HOSTS=host.docker.internal` のようにホスト名をカンマ区切りで足してください。ポートは見ません。ワイルドカードは使えません。
 
 ## プロジェクト
 

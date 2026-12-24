@@ -42,7 +42,10 @@ export default defineConfig({
     allowedHosts: [".ts.net"], // Tailscale serve (https://main.<tailnet>.ts.net:5173) 経由のアクセスを許可
     proxy: {
       "/api": backend,
-      "/socket.io": { target: backend, ws: true },
+      // changeOrigin: 文字列で書いた /api は Vite が既定で付ける。オブジェクトで書くと付かないので、
+      // 揃えないと画面を開いたホスト名のまま backend に届き、socket だけ断られる。
+      // dev で開いてよい名前を決めるのは上の allowedHosts (Origin は書き換わらず backend が見る)
+      "/socket.io": { target: backend, ws: true, changeOrigin: true },
     },
   },
 });

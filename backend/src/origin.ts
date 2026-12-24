@@ -47,3 +47,40 @@ export function isAllowedOrigin(origin: string | undefined | null, allowed: stri
 export function isBrowserCrossSite(secFetchSite: string | undefined | null): boolean {
   return secFetchSite === "cross-site";
 }
+
+/** Hostヘッダ (または設定に書かれたホスト名) から、比較に使うホスト名だけを取り出す。
+ *
+ * ポートは落とす — 守りたいのは「どの名前で呼ばれたか」で、ポート転送やプロキシを挟むと
+ * 番号は正当に変わる。末尾のドットは同じ名前の別表記なので1つだけ落とす。
+ * 読めないもの (URLまるごと・ワイルドカード・空) は null。**推測で直さず、許可しない側に倒す** */
+export function hostnameOf(host: string | undefined | null): string | null {
+  const m = /^(\[[0-9a-f:.]+\]|[a-z0-9_][a-z0-9._-]*)(?::\d*)?$/i.exec(host?.trim() ?? "");
+  return m ? m[1].toLowerCase().replace(/\.$/, "") : null;
+}
+
+/** 手元から呼ぶときの名前。設定に関わらず常に通す
+ * (Claude Code の MCP・start-dev.ps1 とデプロイのヘルスチェック・Vite の proxy・SSHポートフォワード) */
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+
+/** 許可するホスト名の一覧を作る。
+ *
+ * **許可済みの Origin のホスト名は自動で入れる。**その名前で画面を開くと決めてあるなら、
+ * Host も同じ名前で来る。別々に書かせると、片方だけ直して「画面は出るのに全部403」になるうえ、
+ * 既に動いている配置が更新しただけで止まる。
+ * `extra` (CHATBAN_ALLOWED_HOSTS) は、ブラウザ以外が別の名前で呼ぶときのためのもの。 */
+export function allowedHostnames(origins: string[], extra: string[] = []): Set<string> {
+  const fromOrigins = origins.map((o) => (URL.canParse(o) ? new URL(o).host : null));
+  const names = [...LOCAL_HOSTS, ...fromOrigins, ...extra].map(hostnameOf);
+  return new Set(names.filter((n): n is string => n !== null));
+}
+
+/** 第3の判定: **この板が自分の名前として知っているホスト名で呼ばれたか。**
+ *
+ * 上の2つは「どのページから来たか」を見るが、そのページと同じ生成元とみなされる要求には
+ * Origin が付かないことがあり、curl や MCP と区別できない。
+ * 呼ばれた名前のほうを確かめれば、送り手の種類に関わらず同じ1行で判定できる。
+ * Host が無い・読めない要求も断る (正当な呼び出し元は必ず送ってくる) */
+export function isAllowedHost(host: string | undefined | null, allowed: Set<string>): boolean {
+  const name = hostnameOf(host);
+  return name !== null && allowed.has(name);
+}

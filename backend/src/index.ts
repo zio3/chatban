@@ -17,7 +17,7 @@ import { llmConfig } from "./config.js";
 import { log } from "./log.js";
 import { buildMcpServer } from "./mcp.js";
 import { argDetail, argShape, logBody, logError, toolCalls } from "./mcpLog.js";
-import { isAllowedOrigin, isBrowserCrossSite } from "./origin.js";
+import { allowedHostnames, hostnameOf, isAllowedHost, isAllowedOrigin, isBrowserCrossSite } from "./origin.js";
 import { resetPromptState } from "./promptState.js";
 import { assertTimezone } from "./timezone.js";
 import type { Card, ViewEvent } from "./types.js";
@@ -74,13 +74,36 @@ ensureInitialProject();
 reportOrphanFiles();
 
 const app = express();
-// #180: 認証を廃止したので Cookie は載らない。守りは「待ち受けを 127.0.0.1 に固定 (PR #28)」と
-// 「知らないページからの呼び出しを断る」の2つだけになった。
+// #180: 認証を廃止したので Cookie は載らない。守りは「待ち受けを 127.0.0.1 に固定 (PR #28)」
+// 「知らないホスト名での呼び出しを断る」「知らないページからの呼び出しを断る」の3つ。
 // Originヘッダの無い呼び出し (curl・同一オリジン・MCP) は通す
-const ALLOWED_ORIGINS = (process.env.CHATBAN_ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5199")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
+const envList = (value: string) =>
+  value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+const ALLOWED_ORIGINS = envList(process.env.CHATBAN_ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5199");
+const EXTRA_HOSTS = envList(process.env.CHATBAN_ALLOWED_HOSTS ?? "");
+const ALLOWED_HOSTS = allowedHostnames(ALLOWED_ORIGINS, EXTRA_HOSTS);
+// 読めない書き方を黙って捨てると「書いたのに403」の理由が分からないので、起動時に言う
+for (const h of EXTRA_HOSTS) {
+  if (hostnameOf(h) === null)
+    console.warn(`CHATBAN_ALLOWED_HOSTS の "${h}" は読めないので無視します (ホスト名だけを書く。URLや * は不可)`);
+}
+const logForbiddenHost = (host: string | undefined, what: string) =>
+  log(
+    "api",
+    `許可していないホスト名での要求を拒否しました: ${(host ?? "(なし)").slice(0, 100)} ${what}` +
+      " (正当な名前なら CHATBAN_ALLOWED_HOSTS に足す)"
+  );
+// **全 path に掛け、いちばん手前に置く。**画面 (静的配信) を例外にする理由がこちらには無い —
+// 他所のリンクから開いても Host は自分の名前になる。path で分けなければ、分け方の漏れも起きない。
+// Socket.IO は express を通らないので、下の allowRequest でも同じ関数を呼ぶ
+app.use((req, res, next) => {
+  if (isAllowedHost(req.headers.host, ALLOWED_HOSTS)) return next();
+  logForbiddenHost(req.headers.host, `${req.method} ${req.path}`);
+  res.status(403).json({ error: "forbidden host" });
+});
 app.use(
   cors({
     origin: (origin, cb) => cb(null, isAllowedOrigin(origin, ALLOWED_ORIGINS)),
@@ -141,6 +164,10 @@ export const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: ALLOWED_ORIGINS },
   allowRequest: (req, cb) => {
+    if (!isAllowedHost(req.headers.host, ALLOWED_HOSTS)) {
+      logForbiddenHost(req.headers.host, "Socket接続");
+      return cb(null, false);
+    }
     const ok = isAllowedOrigin(req.headers.origin, ALLOWED_ORIGINS);
     if (!ok) log("api", `許可していないOriginからのSocket接続を拒否しました: ${req.headers.origin}`);
     cb(null, ok);
@@ -655,7 +682,7 @@ app.delete("/api/projects/:id", (req, res) => {
 
 // #180: ログイン設定 (/api/settings/auth) は認証ごと廃止した。個人利用に特化したので、
 // 「誰を通すか」を決める窓口そのものを持たない。守るのは待ち受けアドレス (127.0.0.1固定) と、
-// 他所のページからの要求を断ること (Origin / Sec-Fetch-Site の明示拒否) の2つ。
+// 知らないホスト名 (Host) と他所のページ (Origin / Sec-Fetch-Site) からの要求を断ること。
 // **cors() は境界ではない** — ヘッダを付けないだけでリクエストは通る (origin.ts の注記)
 //
 // #181: モデル設定 (/api/settings/models) と候補一覧 (/api/models) も撤去した。
@@ -775,10 +802,10 @@ if (staticMode) {
   });
 }
 
-// **待ち受けはループバックに限定する。**#180 で認証を廃止したあとの防壁は2つで、これはその1枚目
-// (もう1枚は上の Origin / Sec-Fetch-Site の拒否 — こちらは「利用者自身が開いたページ」を止める)。
+// **待ち受けはループバックに限定する。**#180 で認証を廃止したあとの防壁の1枚目がこれ
+// (残りは上の Host と Origin / Sec-Fetch-Site の拒否 — こちらは「利用者自身が開いたページ」を止める)。
 // ホストを省略するとNodeの既定で全インターフェース (0.0.0.0) に開き、
-// 同じLANにいる誰でも板を読み書きできてしまう。ここが開くと、残る1枚はブラウザ由来の要求しか見ないので、
+// 同じLANにいる誰でも板を読み書きできてしまう。ここが開くと、残りはヘッダを自分で決められる相手には効かないので、
 // **他の端末からの curl は素通りになる**。
 // 環境変数で開ける逃げ道は用意しない (「開けられる」が残ると、いつか開ける日が来る)。
 // 外から使いたくなったら、認証を戻すのではなく SSH ポートフォワードやトンネルを使う

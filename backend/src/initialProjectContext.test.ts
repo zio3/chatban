@@ -26,8 +26,8 @@ const { queryProjectData, getProjectContextRow } = await import("./db.js");
 /** 契約 (chat.ts の update_project_context.version) に書いてあるSQLそのもの */
 const GUIDED_SQL = "SELECT text, version FROM project_context WHERE id=1";
 
-test("まっさらな環境でも、契約に書いたSQLで版が読める", () => {
-  const r = queryProjectData(GUIDED_SQL) as { rows: Array<{ version: number }> };
+test("まっさらな環境でも、契約に書いたSQLで版が読める", async () => {
+  const r = (await queryProjectData(GUIDED_SQL)) as { rows: Array<{ version: number }> };
 
   assert.equal(r.rows.length, 1, "0行しか返らない (前提情報の行が作られていない)");
   assert.equal(r.rows[0].version, 1, "初期の版が 1 でない");
@@ -35,8 +35,8 @@ test("まっさらな環境でも、契約に書いたSQLで版が読める", ()
 
 // **合成された既定値と、実際の行が食い違わないこと。**
 // 片方だけ見て「動いている」と思うと、もう片方の経路で初めて露見する
-test("生SQLで読んだ版と、読み取りAPIが返す版が一致する", () => {
-  const viaSql = (queryProjectData(GUIDED_SQL) as { rows: Array<{ version: number; text: string }> }).rows[0];
+test("生SQLで読んだ版と、読み取りAPIが返す版が一致する", async () => {
+  const viaSql = ((await queryProjectData(GUIDED_SQL)) as { rows: Array<{ version: number; text: string }> }).rows[0];
   const viaApi = getProjectContextRow();
 
   assert.equal(viaSql.version, viaApi.version);
@@ -65,14 +65,14 @@ test("旧版が作った「行が無い」プロジェクトも、開き直せ�
   // 旧版の状態を作る: 行を消す
   db().prepare("DELETE FROM project_context").run();
   assert.equal(
-    (queryProjectData(GUIDED_SQL) as { rows: unknown[] }).rows.length,
+    ((await queryProjectData(GUIDED_SQL)) as { rows: unknown[] }).rows.length,
     0,
     "前提の用意に失敗した (行が消えていない)"
   );
 
   closeProjectDb(activeProjectId()); // 次の起動に相当 (開き直すとスキーマが当たり直す)
 
-  const r = queryProjectData(GUIDED_SQL) as { rows: Array<{ version: number }> };
+  const r = (await queryProjectData(GUIDED_SQL)) as { rows: Array<{ version: number }> };
   assert.equal(r.rows.length, 1, "開き直しても行が作られていない");
   assert.equal(r.rows[0].version, 1);
 });

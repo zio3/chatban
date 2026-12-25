@@ -11,8 +11,8 @@ if (!needle) {
 
 for (const p of listProjects()) {
   try {
-    withProject(p.id, () => {
-      const r = queryProjectData(
+    await withProject(p.id, async () => {
+      const r = await queryProjectData(
         `SELECT id, title, status, archived, substr(COALESCE(context,''),1,60) ctx FROM cards WHERE title LIKE '%${needle.replace(/'/g, "''")}%' ORDER BY id`
       );
       if (r.rows.length > 0) {

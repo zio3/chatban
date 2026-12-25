@@ -360,7 +360,7 @@ export function buildMcpServer(
     },
     async ({ sql }) => {
       try {
-        return text(queryProjectData(sql));
+        return text(await queryProjectData(sql));
       } catch (e: any) {
         // 失敗したら、直せるだけの材料を一緒に返す。チャットと同じ関数を使う
         const error = e?.message ?? String(e);

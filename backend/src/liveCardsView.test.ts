@@ -29,12 +29,12 @@ function makeDoneCard(title: string): number {
   return t.id;
 }
 
-function ids(view: string): number[] {
-  const r = queryProjectData(`SELECT id FROM ${view}`) as { rows: { id: number }[] };
+async function ids(view: string): Promise<number[]> {
+  const r = (await queryProjectData(`SELECT id FROM ${view}`)) as { rows: { id: number }[] };
   return r.rows.map((x) => x.id);
 }
 
-test("live_cards に入るのは done 以外。検収直後でまだ畳まれていない Done も入らない", () => {
+test("live_cards に入るのは done 以外。検収直後でまだ畳まれていない Done も入らない", async () => {
   const todo = createCard("まだやっていない", "todo").id;
   const review = createCard("検収待ち", "review").id;
   const loose = makeDoneCard("検収したばかり (板の Done 列に見えている)");
@@ -43,7 +43,7 @@ test("live_cards に入るのは done 以外。検収直後でまだ畳まれて
   const trashed = createCard("ゴミ箱へ入れたもの", "todo").id;
   trashCard(trashed);
 
-  const live = ids("live_cards");
+  const live = await ids("live_cards");
   assert.ok(live.includes(todo), "todo が出ていない");
   assert.ok(live.includes(review), "review が出ていない");
   assert.ok(!live.includes(loose), "畳まれていない Done が live_cards に出ている");
@@ -51,31 +51,31 @@ test("live_cards に入るのは done 以外。検収直後でまだ畳まれて
   assert.ok(!live.includes(trashed), "ゴミ箱のカードが出ている");
 
   // 板の Done 列に見えているカードは done_cards 側で引ける (説明文の案内どおり)
-  const onBoard = queryProjectData("SELECT id FROM done_cards WHERE archived = 0") as { rows: { id: number }[] };
+  const onBoard = (await queryProjectData("SELECT id FROM done_cards WHERE archived = 0")) as { rows: { id: number }[] };
   assert.ok(onBoard.rows.some((x) => x.id === loose), "検収直後の Done が done_cards の archived=0 に居ない");
   assert.ok(!onBoard.rows.some((x) => x.id === folded), "畳んだ Done が archived=0 に出ている");
 });
 
 // Codexレビュー指摘: 説明文は「板の Done 列に見えているものは done_cards の archived=0」と案内する。
 // done_cards がゴミ箱を除いていないと、捨てた Done がそこに混ざる (板の一覧は trashed_at IS NULL)
-test("Done にしてからゴミ箱へ入れたカードは、done_cards にも live_cards にも出ない", () => {
+test("Done にしてからゴミ箱へ入れたカードは、done_cards にも live_cards にも出ない", async () => {
   const trashedDone = makeDoneCard("Done にしてからゴミ箱へ");
   trashCard(trashedDone);
-  assert.ok(!ids("done_cards").includes(trashedDone), "ゴミ箱の Done が done_cards に出ている");
-  assert.ok(!ids("live_cards").includes(trashedDone), "ゴミ箱の Done が live_cards に出ている");
+  assert.ok(!(await ids("done_cards")).includes(trashedDone), "ゴミ箱の Done が done_cards に出ている");
+  assert.ok(!(await ids("live_cards")).includes(trashedDone), "ゴミ箱の Done が live_cards に出ている");
 });
 
-test("同じカードが live_cards と done_cards の両方に出ることはない", () => {
+test("同じカードが live_cards と done_cards の両方に出ることはない", async () => {
   makeDoneCard("重なりを見るための Done");
-  const done = new Set(ids("done_cards"));
+  const done = new Set(await ids("done_cards"));
   assert.ok(done.size > 0, "done_cards が空 (確かめる相手がいない)");
-  assert.deepEqual(ids("live_cards").filter((id) => done.has(id)), []);
+  assert.deepEqual((await ids("live_cards")).filter((id) => done.has(id)), []);
 });
 
-test("Done から差し戻したカードは live_cards に戻り、done_cards から消える", () => {
+test("Done から差し戻したカードは live_cards に戻り、done_cards から消える", async () => {
   const id = makeDoneCard("差し戻すもの");
-  assert.ok(!ids("live_cards").includes(id));
+  assert.ok(!(await ids("live_cards")).includes(id));
   updateCards([{ id, patch: { status: "review" } }]);
-  assert.ok(ids("live_cards").includes(id), "差し戻したのに live_cards に戻っていない");
-  assert.ok(!ids("done_cards").includes(id), "差し戻したのに done_cards に残っている");
+  assert.ok((await ids("live_cards")).includes(id), "差し戻したのに live_cards に戻っていない");
+  assert.ok(!(await ids("done_cards")).includes(id), "差し戻したのに done_cards に残っている");
 });

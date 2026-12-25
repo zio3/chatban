@@ -627,7 +627,7 @@ export async function execTool(name: string, rawArgs: any, events: Set<string>):
     case "query_log": {
       // #181: scope は廃止 (cost 側の llm_calls を撤去したので窓口が1つになった)
       try {
-        return queryProjectData(args.sql ?? "");
+        return await queryProjectData(args.sql ?? "");
       } catch (e: any) {
         // 失敗したら、直せるだけの材料を一緒に返す (説明を厚くする代わりの事後注入)
         const error = e?.message ?? String(e);

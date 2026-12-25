@@ -2,6 +2,7 @@ import { hooks } from "./hooks.js";
 import { log } from "./log.js";
 import { customLanes, db, projectReadonly } from "./store.js";
 import { PUBLIC_TABLES } from "./publicSchema.js";
+import { prefilterFor } from "./searchPrefilter.js";
 import { decodeUnicodeEscapes } from "./text.js";
 import type { CustomLane, Card, CardEntry, CardStatus, EntryHistory } from "./types.js";
 
@@ -635,6 +636,9 @@ export function reorderCards(
   return { ordered: ordered.length, appended: appended.length, ...(ignored.length ? { ignored } : {}) };
 }
 
+/** 会話ログの当たりを返す件数 (新しい順) */
+const CHAT_HIT_LIMIT = 6;
+
 // #103: 経緯の横断検索。LLMが表記ゆれを自分で展開して複数語を投げ、コードは総当たりするだけ。
 //
 // ベクトル検索を入れなかったのは、埋め込みが持つ「意味の近さ」をLLM自身が既に持っているから。
@@ -663,21 +667,33 @@ export function reorderCards(
 export function searchCards(terms: string[], limit = 10) {
   const words = terms.map((t) => t.trim()).filter(Boolean).slice(0, 10);
   if (words.length === 0) return { hits: [] };
-  const rows = db()
-    .prepare(
-      "SELECT id, title, status, summary, context, archived FROM cards WHERE trashed_at IS NULL"
-    )
-    .all() as any[];
+  // 本文を文字列にするのが重いので、当たりうる行だけを先に選ぶ (searchPrefilter.ts)。
+  // 当たりの確定は今までどおり、下の toLowerCase + includes がする
+  const mayMatch = prefilterFor(words);
+
   // #274: 経過の行も探す対象 (以前は context の末尾に入っていたので、外すと検索の範囲が黙って狭まる)
-  const entryText = new Map(
-    (
-      db().prepare("SELECT card_id, group_concat(text, char(10)) t FROM card_entries GROUP BY card_id").all() as any[]
-    ).map((e) => [e.card_id as number, e.t as string])
+  const candidates = db()
+    .prepare(
+      `SELECT id, CAST(lower(
+                title || char(10) || COALESCE(summary, '') || char(10) || COALESCE(context, '') || char(10) ||
+                COALESCE((SELECT group_concat(text, char(10)) FROM card_entries WHERE card_id = cards.id), '')
+              ) AS BLOB) AS lowered
+         FROM cards WHERE trashed_at IS NULL`
+    )
+    .iterate() as IterableIterator<{ id: number; lowered: Buffer }>;
+  const cardIds: number[] = [];
+  for (const c of candidates) if (mayMatch(c.lowered)) cardIds.push(c.id);
+
+  const readCard = db().prepare(
+    `SELECT id, title, status, summary, context, archived,
+            (SELECT group_concat(text, char(10)) FROM card_entries WHERE card_id = cards.id) AS entries
+       FROM cards WHERE id = ?`
   );
+  const rows = cardIds.map((id) => readCard.get(id) as any);
 
   const scored = rows
     .map((r) => {
-      const haystack = [r.title, r.summary, r.context, entryText.get(r.id)].filter(Boolean).join("\n");
+      const haystack = [r.title, r.summary, r.context, r.entries].filter(Boolean).join("\n");
       const lower = haystack.toLowerCase();
       const matched = words.filter((w) => lower.includes(w.toLowerCase()));
       if (matched.length === 0) return null;
@@ -699,29 +715,36 @@ export function searchCards(terms: string[], limit = 10) {
 
   // #106追補: 会話ログも同じ語で引く。UIを作らず「あんな話してたっけ?」をAIに拾わせる。
   // チャットは揮発させる方針(#72)なので常時プロンプトには載せない — 聞かれたときだけ掘る
+  //
+  // 返すのは新しい順に数件だけなので、**揃った時点で読むのをやめる**
   const chatRows = db()
-    .prepare("SELECT id, role, content, card_id, created_at FROM chat_messages ORDER BY id DESC")
-    .all() as any[];
-  const chatHits = chatRows
-    .map((r) => {
-      const lower = String(r.content).toLowerCase();
-      const matched = words.filter((w) => lower.includes(w.toLowerCase()));
-      if (matched.length === 0) return null;
-      const at = lower.indexOf(matched[0].toLowerCase());
-      return {
-        role: r.role,
-        at: r.created_at,
-        // #237: `search_cards` の応答としてチャットとMCPへそのまま出るキー。
-        // #215 の取りこぼしで `taskId` のままだったのを直した (#232 第2弾では
-        // 内部識別子の改名という範囲を超えるので見送り、契約変更として別に立てた)。
-        // **読み手はLLMだけ** — backend 内に利用側は無く、説明文にもこのキー名は出てこない
-        ...(r.card_id ? { cardId: r.card_id } : {}),
-        matched,
-        snippet: String(r.content).slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " "),
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 6) as any[];
+    .prepare(
+      `SELECT id, role, card_id, created_at, CAST(lower(content) AS BLOB) AS lowered
+         FROM chat_messages ORDER BY id DESC`
+    )
+    .iterate() as IterableIterator<any>;
+  const readContent = db().prepare("SELECT content FROM chat_messages WHERE id = ?").pluck();
+  const chatHits: any[] = [];
+  for (const r of chatRows) {
+    if (!mayMatch(r.lowered)) continue;
+    const content = String(readContent.get(r.id));
+    const lower = content.toLowerCase();
+    const matched = words.filter((w) => lower.includes(w.toLowerCase()));
+    if (matched.length === 0) continue;
+    const at = lower.indexOf(matched[0].toLowerCase());
+    chatHits.push({
+      role: r.role,
+      at: r.created_at,
+      // #237: `search_cards` の応答としてチャットとMCPへそのまま出るキー。
+      // #215 の取りこぼしで `taskId` のままだったのを直した (#232 第2弾では
+      // 内部識別子の改名という範囲を超えるので見送り、契約変更として別に立てた)。
+      // **読み手はLLMだけ** — backend 内に利用側は無く、説明文にもこのキー名は出てこない
+      ...(r.card_id ? { cardId: r.card_id } : {}),
+      matched,
+      snippet: content.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " "),
+    });
+    if (chatHits.length === CHAT_HIT_LIMIT) break;
+  }
 
   return { hits: scored.slice(0, limit), chatHits, searched: words };
 }

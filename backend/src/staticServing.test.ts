@@ -85,6 +85,11 @@ test("画面を通しても API/書き込みの砦は残る (#268 Codexレビュ
   // 静的 GET を通す例外が守りの本体 (悪意あるページからの API 叩き #180) を崩していないこと
   const api = await fetch(`${base}/api/projects`, { headers: { "Sec-Fetch-Site": "cross-site" } });
   assert.equal(api.status, 403);
+  // 検査の範囲は express の経路と同じ読み方で決める (大文字小文字を区別しない)
+  for (const path of ["/API/projects", "/Api/board", "/MCP/1"]) {
+    const res = await fetch(`${base}${path}`, { headers: { "Sec-Fetch-Site": "cross-site" } });
+    assert.equal(res.status, 403, path);
+  }
   // 静的な path でも GET/HEAD 以外は断る (例外は「読み取りのみ」に限る)
   const post = await fetch(`${base}/`, { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } });
   assert.equal(post.status, 403);

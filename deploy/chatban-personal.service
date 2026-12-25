@@ -38,6 +38,8 @@ Environment=TZ=Asia/Tokyo
 # ブラウザは公開ホスト名のオリジンで来るので、それを許可リストに入れる。
 # 具体的なホスト名は運用側で入れる (Public リポジトリに書かない):
 # Environment=CHATBAN_ALLOWED_ORIGINS=https://<your-host>:8787
+# ここに書いた名前は Host の許可リストにも自動で入る。ブラウザ以外 (MCP等) が
+# 別の名前で呼ぶときだけ足す: Environment=CHATBAN_ALLOWED_HOSTS=<other-host>
 Environment=PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # npx ではなく配置済みの tsx を直に叩く (起動時にネットワークへ出ない)
 ExecStart=/opt/node/bin/node /opt/chatban/app/backend/node_modules/tsx/dist/cli.mjs src/index.ts

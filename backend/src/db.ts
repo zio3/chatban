@@ -1,7 +1,9 @@
 import { hooks } from "./hooks.js";
 import { log } from "./log.js";
+import { QUERY_TIMEOUT_MS, runQuery } from "./queryRunner.js";
 import { customLanes, db, projectReadonly } from "./store.js";
 import { PUBLIC_TABLES } from "./publicSchema.js";
+import { prefilterFor } from "./searchPrefilter.js";
 import { decodeUnicodeEscapes } from "./text.js";
 import type { CustomLane, Card, CardEntry, CardStatus, EntryHistory } from "./types.js";
 
@@ -635,6 +637,9 @@ export function reorderCards(
   return { ordered: ordered.length, appended: appended.length, ...(ignored.length ? { ignored } : {}) };
 }
 
+/** 会話ログの当たりを返す件数 (新しい順) */
+const CHAT_HIT_LIMIT = 6;
+
 // #103: 経緯の横断検索。LLMが表記ゆれを自分で展開して複数語を投げ、コードは総当たりするだけ。
 //
 // ベクトル検索を入れなかったのは、埋め込みが持つ「意味の近さ」をLLM自身が既に持っているから。
@@ -663,21 +668,33 @@ export function reorderCards(
 export function searchCards(terms: string[], limit = 10) {
   const words = terms.map((t) => t.trim()).filter(Boolean).slice(0, 10);
   if (words.length === 0) return { hits: [] };
-  const rows = db()
-    .prepare(
-      "SELECT id, title, status, summary, context, archived FROM cards WHERE trashed_at IS NULL"
-    )
-    .all() as any[];
+  // 本文を文字列にするのが重いので、当たりうる行だけを先に選ぶ (searchPrefilter.ts)。
+  // 当たりの確定は今までどおり、下の toLowerCase + includes がする
+  const mayMatch = prefilterFor(words);
+
   // #274: 経過の行も探す対象 (以前は context の末尾に入っていたので、外すと検索の範囲が黙って狭まる)
-  const entryText = new Map(
-    (
-      db().prepare("SELECT card_id, group_concat(text, char(10)) t FROM card_entries GROUP BY card_id").all() as any[]
-    ).map((e) => [e.card_id as number, e.t as string])
+  const candidates = db()
+    .prepare(
+      `SELECT id, CAST(lower(
+                title || char(10) || COALESCE(summary, '') || char(10) || COALESCE(context, '') || char(10) ||
+                COALESCE((SELECT group_concat(text, char(10)) FROM card_entries WHERE card_id = cards.id), '')
+              ) AS BLOB) AS lowered
+         FROM cards WHERE trashed_at IS NULL`
+    )
+    .iterate() as IterableIterator<{ id: number; lowered: Buffer }>;
+  const cardIds: number[] = [];
+  for (const c of candidates) if (mayMatch(c.lowered)) cardIds.push(c.id);
+
+  const readCard = db().prepare(
+    `SELECT id, title, status, summary, context, archived,
+            (SELECT group_concat(text, char(10)) FROM card_entries WHERE card_id = cards.id) AS entries
+       FROM cards WHERE id = ?`
   );
+  const rows = cardIds.map((id) => readCard.get(id) as any);
 
   const scored = rows
     .map((r) => {
-      const haystack = [r.title, r.summary, r.context, entryText.get(r.id)].filter(Boolean).join("\n");
+      const haystack = [r.title, r.summary, r.context, r.entries].filter(Boolean).join("\n");
       const lower = haystack.toLowerCase();
       const matched = words.filter((w) => lower.includes(w.toLowerCase()));
       if (matched.length === 0) return null;
@@ -699,29 +716,36 @@ export function searchCards(terms: string[], limit = 10) {
 
   // #106追補: 会話ログも同じ語で引く。UIを作らず「あんな話してたっけ?」をAIに拾わせる。
   // チャットは揮発させる方針(#72)なので常時プロンプトには載せない — 聞かれたときだけ掘る
+  //
+  // 返すのは新しい順に数件だけなので、**揃った時点で読むのをやめる**
   const chatRows = db()
-    .prepare("SELECT id, role, content, card_id, created_at FROM chat_messages ORDER BY id DESC")
-    .all() as any[];
-  const chatHits = chatRows
-    .map((r) => {
-      const lower = String(r.content).toLowerCase();
-      const matched = words.filter((w) => lower.includes(w.toLowerCase()));
-      if (matched.length === 0) return null;
-      const at = lower.indexOf(matched[0].toLowerCase());
-      return {
-        role: r.role,
-        at: r.created_at,
-        // #237: `search_cards` の応答としてチャットとMCPへそのまま出るキー。
-        // #215 の取りこぼしで `taskId` のままだったのを直した (#232 第2弾では
-        // 内部識別子の改名という範囲を超えるので見送り、契約変更として別に立てた)。
-        // **読み手はLLMだけ** — backend 内に利用側は無く、説明文にもこのキー名は出てこない
-        ...(r.card_id ? { cardId: r.card_id } : {}),
-        matched,
-        snippet: String(r.content).slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " "),
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 6) as any[];
+    .prepare(
+      `SELECT id, role, card_id, created_at, CAST(lower(content) AS BLOB) AS lowered
+         FROM chat_messages ORDER BY id DESC`
+    )
+    .iterate() as IterableIterator<any>;
+  const readContent = db().prepare("SELECT content FROM chat_messages WHERE id = ?").pluck();
+  const chatHits: any[] = [];
+  for (const r of chatRows) {
+    if (!mayMatch(r.lowered)) continue;
+    const content = String(readContent.get(r.id));
+    const lower = content.toLowerCase();
+    const matched = words.filter((w) => lower.includes(w.toLowerCase()));
+    if (matched.length === 0) continue;
+    const at = lower.indexOf(matched[0].toLowerCase());
+    chatHits.push({
+      role: r.role,
+      at: r.created_at,
+      // #237: `search_cards` の応答としてチャットとMCPへそのまま出るキー。
+      // #215 の取りこぼしで `taskId` のままだったのを直した (#232 第2弾では
+      // 内部識別子の改名という範囲を超えるので見送り、契約変更として別に立てた)。
+      // **読み手はLLMだけ** — backend 内に利用側は無く、説明文にもこのキー名は出てこない
+      ...(r.card_id ? { cardId: r.card_id } : {}),
+      matched,
+      snippet: content.slice(Math.max(0, at - 60), at + 140).replace(/\s+/g, " "),
+    });
+    if (chatHits.length === CHAT_HIT_LIMIT) break;
+  }
 
   return { hits: scored.slice(0, limit), chatHits, searched: words };
 }
@@ -777,59 +801,21 @@ export { PUBLIC_COLUMNS, PUBLIC_TABLES } from "./publicSchema.js";
  * 時間軸で切り出すのがこの関数の動機だったが、**その用途はやらないと決めた** (思想の判断)。
  * 会話を引くのは `searchCards` のキーワード検索 (`chatHits`) だけ。
  * 会話を揮発させる方針 (#72) は変わらない — 常時プロンプトには載せず、聞かれたときだけ掘る */
-export function queryProjectData(sql: string, limit = 200) {
-  return runReadonly(projectReadonly(), sql, limit);
-}
-
-/** 仮想テーブルを見つけて弾いたときの例外。EXPLAIN 自体の失敗と区別するために型で持つ
- * (メッセージで見分けると、文言を直した瞬間に握り潰しへ倒れる) */
-class VirtualTableError extends Error {}
-
-function runReadonly(
-  conn: ReturnType<typeof projectReadonly>,
+export async function queryProjectData(
   sql: string,
-  limit: number
-): { rows: unknown[]; sql: string; truncated: boolean; note?: string } {
+  limit = 200,
+  timeoutMs = QUERY_TIMEOUT_MS
+): Promise<{ rows: unknown[]; sql: string; truncated: boolean; note?: string }> {
   const trimmed = sql.trim().replace(/;\s*$/, "");
   if (!/^(select|with)\b/i.test(trimmed)) throw new Error("SELECT か WITH で始まる読み取りクエリだけ実行できます");
   if (trimmed.includes(";")) throw new Error("複数の文は実行できません");
-  const allowed = PUBLIC_TABLES;
-  // #168: SQLをパースせず、「実在するオブジェクトの名前がSQLに現れたか」で判定する。
-  // 名前の抽出をやめたのは、サブクエリ・CTE・JOIN・別名を正しく拾うには本物のパーサが要るため。
-  // 実在名との突き合わせなら、書き方が何であれ「触れるのは許可したものだけ」が保てる
-  const forbidden = (
-    conn.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view')").all() as { name: string }[]
-  )
-    .map((r) => r.name)
-    .filter((n) => !allowed.includes(n));
-  const hit = forbidden.find((t) => new RegExp(`\\b${t}\\b`, "i").test(trimmed));
-  if (hit) throw new Error(`${hit} は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`);
-  // 上の照合は「sqlite_master に載っているもの」から作るので、**sqlite_master 自身は載らない**。
-  // 旧実装は名前を直書きして閉じていたぶん、ここだけ許可リスト化で取りこぼした (E2Eが拾った)
-  if (/\bsqlite_\w+/i.test(trimmed))
-    throw new Error(
-      `sqlite_ で始まる内部の名前は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`
-    );
-  // **仮想テーブルは名前で数え上げない。**sqlite_master に載らないので実在名の照合では捕まらず、
-  // 名前を並べる方式では「知らないものは開く」から抜け出せない。実際 pragma_* を閉じた直後に
-  // dbstat が残っていた (外部レビュー指摘) — dbstat は全テーブル名とページ構成を返すので、
-  // このPRが塞ごうとしていた settings の存在漏れがそのまま残っていた。
-  //
-  // EXPLAIN すると仮想テーブルへのアクセスは必ず VOpen になる (通常のテーブルは OpenRead)。
-  // 名前ではなく機構で塞ぐので、SQLiteに仮想テーブルが増えても効く。
-  // EXPLAIN は計画を組み立てるだけで問い合わせを実行しない
-  try {
-    const plan = conn.prepare(`EXPLAIN ${trimmed}`).all() as { opcode: string }[];
-    if (plan.some((r) => r.opcode === "VOpen"))
-      throw new VirtualTableError(
-        `仮想テーブル (dbstat / pragma_* など) は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`
-      );
-  } catch (e) {
-    // 弾いた本人の例外はそのまま上げる。EXPLAIN 自体が失敗したときは握って先へ進める —
-    // 構文エラーなら下の prepare が同じ理由で落ち、そちらの方が直せる材料が多い
-    if (e instanceof VirtualTableError) throw e;
-  }
-  const rows = conn.prepare(trimmed).all() as unknown[];
+  const rows = await runQuery({
+    file: projectReadonly().name,
+    sql: trimmed,
+    maxRows: limit + 1, // 1件余分に読むのは truncated を判定するため
+    allowed: PUBLIC_TABLES,
+    timeoutMs,
+  });
   return queryResult(rows, trimmed, limit);
 }
 

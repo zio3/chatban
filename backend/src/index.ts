@@ -9,6 +9,7 @@ import type { Request, Response } from "express";
 import { Server } from "socket.io";
 import { foldDoneColumn, foldedContainer, onCardReopened } from "./archive.js";
 import { runChatTurn } from "./chat.js";
+import { acquireChatSlot, parseChatHistory } from "./chatLimit.js";
 import { warnIfConfigNotIgnored } from "./config.js";
 import { hooks } from "./hooks.js";
 import { upstreamRefused } from "./llm.js";
@@ -496,23 +497,38 @@ let chatSeq = 0;
  * `cardId` が付くと、ログの印・進捗の宛先・会話の保存先が変わる。それだけ。
  * **対象が居るかの確認はルート側に残す** — メイン側には確認する対象が無いため */
 async function handleChat(req: Request, res: Response, cardId?: number) {
-  const { message, history, attachments, view } = req.body ?? {};
+  const { message, attachments, view } = req.body ?? {};
   if (!message) return res.status(400).json({ error: "message required" });
+  const history = parseChatHistory(req.body.history);
+  if (!history) return res.status(400).json({ error: "history の形式が正しくありません" });
   // #213: **入口ごとにズレると事故る。**画面の「+」を隠しても curl では通るので、ここで断る。
   // 黙って捨てない — 送ったのに読まれていない、が一番たちが悪い (#123 と同じ線)
   if (attachments?.length && !canAcceptAttachments())
     return res.status(400).json({ error: attachmentRefusal() });
+  const slot = acquireChatSlot();
+  if (!slot.ok) {
+    log("chat", `上限を超えたので断りました (${slot.reason})`);
+    return res
+      .status(429)
+      .set("Retry-After", String(slot.retryAfterSec))
+      .json({ error: `チャットが混み合っています。${slot.retryAfterSec}秒ほど待ってから送り直してください` });
+  }
   const id = ++chatSeq;
   const t0 = Date.now();
   const where = cardId != null ? ` CARD-CHAT(card=${cardId})` : "";
   log(
     "chat",
     // #259: 本文を出すかは demoMode の1つの値で決める。伏せても行と長さは残す
-    `#${id}${where} REQ ${logBody(message)} (history=${history?.length ?? 0}${attachments?.length ? ` attachments=${attachments.length}` : ""})`
+    `#${id}${where} REQ ${logBody(message)} (history=${history.length}${attachments?.length ? ` attachments=${attachments.length}` : ""})`
   );
-  // クライアント切断もログに残す (再起動巻き添え・ブラウザ側中断の追跡用)
+  // クライアント切断もログに残す (再起動巻き添え・ブラウザ側中断の追跡用)。
+  // **切れたら続きも止める。**画面の停止は受信をやめるだけなので、ここで止めないと
+  // 誰も読まない応答のためにLLMを呼び続ける
+  const aborter = new AbortController();
   res.on("close", () => {
-    if (!res.writableEnded) log("chat", `#${id}${where} CLIENT DISCONNECTED after ${Date.now() - t0}ms`);
+    if (res.writableEnded) return;
+    log("chat", `#${id}${where} CLIENT DISCONNECTED after ${Date.now() - t0}ms`);
+    aborter.abort();
   });
   // #212: 断られた/直った の**変化があったときだけ**板に流す。
   // 直った側を流さないと、成功しても板が変わらない応答 (ツールを呼ばない会話) では
@@ -521,13 +537,14 @@ async function handleChat(req: Request, res: Response, cardId?: number) {
   try {
     const result = await runChatTurn(
       message,
-      history ?? [],
+      history,
       (kind) => notifyView(kind),
       // 応答完了前の逐次フィードバック。カード専用チャットはそのカードの面だけに出す
       (label) => io.to(room(currentProjectId())).emit("chat:progress", { label, ...(cardId != null ? { cardId } : {}) }),
       cardId,
       attachments,
-      view
+      view,
+      aborter.signal
     );
     // 会話ログはサーバーに永続化する (添付は原本を保存せず名前だけ記録 #68)
     saveChatMessage(
@@ -545,12 +562,20 @@ async function handleChat(req: Request, res: Response, cardId?: number) {
     if (wasRefused !== upstreamRefused()) broadcastBoard();
     res.json(result);
   } catch (e: any) {
+    // 切断による中断は失敗ではない。返す相手もいない
+    if (aborter.signal.aborted) {
+      log("chat", `#${id}${where} ABORTED ${Date.now() - t0}ms`);
+      if (wasRefused !== upstreamRefused()) broadcastBoard();
+      return;
+    }
     // #259: 上流のエラー本文が再掲される経路 (llm.ts と同じ理由でスイッチに従う)
     log("chat", `#${id}${where} FAILED ${Date.now() - t0}ms: ${logError(e)}`);
     // #212: 上流に断られたことを板にも流す。**失敗そのものは板を変えない**ので、
     // ここで流さないと画面は次のリロードまで気づけない (E2Eで実際に踏んだ)
     if (wasRefused !== upstreamRefused()) broadcastBoard();
     res.status(500).json({ error: e?.message ?? "chat failed" });
+  } finally {
+    slot.release();
   }
 }
 

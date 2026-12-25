@@ -12,7 +12,7 @@ async function json<T>(res: Response): Promise<T> {
     } catch {
       /* JSONでなければ本文をそのまま */
     }
-    throw new Error(message || `${res.status}`);
+    throw Object.assign(new Error(message || `${res.status}`), { status: res.status });
   }
   return res.json();
 }

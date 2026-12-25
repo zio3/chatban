@@ -627,7 +627,7 @@ export async function execTool(name: string, rawArgs: any, events: Set<string>):
     case "query_log": {
       // #181: scope は廃止 (cost 側の llm_calls を撤去したので窓口が1つになった)
       try {
-        return queryProjectData(args.sql ?? "");
+        return await queryProjectData(args.sql ?? "");
       } catch (e: any) {
         // 失敗したら、直せるだけの材料を一緒に返す (説明を厚くする代わりの事後注入)
         const error = e?.message ?? String(e);
@@ -814,9 +814,11 @@ export async function runChatTurn(
   onProgress?: (label: string) => void,
   cardFocusId?: number,
   attachments?: ChatAttachment[],
-  view?: string
+  view?: string,
+  /** 呼び出し側がやめたとき (画面の停止・切断)。以後のLLM呼び出しを起こさない */
+  signal?: AbortSignal
 ): Promise<ChatResult> {
-  return runChatTurnInner(userMessage, history, onEvent, onProgress, cardFocusId, attachments, view);
+  return runChatTurnInner(userMessage, history, onEvent, onProgress, cardFocusId, attachments, view, signal);
 }
 
 async function runChatTurnInner(
@@ -826,7 +828,9 @@ async function runChatTurnInner(
   onProgress?: (label: string) => void,
   cardFocusId?: number,
   attachments?: ChatAttachment[],
-  view?: string
+  view?: string,
+  /** 呼び出し側がやめたとき (画面の停止・切断)。以後のLLM呼び出しを起こさない */
+  signal?: AbortSignal
 ): Promise<ChatResult> {
   const t0 = Date.now();
   // #275: 注目カードも経過は末尾だけ (get_cards の既定と同じ)。遡りたければ history:all で読める
@@ -858,7 +862,10 @@ async function runChatTurnInner(
   const tools = buildTools(customLanes());
 
   for (let round = 0; round < 8; round++) {
-    const res = await chatCompletion("chat", getModel("main"), { messages, tools });
+    // 受け取る相手がいなくなったら次を呼ばない。待っている最中の1回は signal で取り消す。
+    // 実行済みのツールは戻さない (板には反映されている)
+    signal?.throwIfAborted();
+    const res = await chatCompletion("chat", getModel("main"), { messages, tools }, { signal });
     usage.rounds++;
     const msg = res.choices[0].message;
     messages.push(msg);

@@ -287,6 +287,9 @@ export function classifyQueryError(message: unknown): string {
   if (m.includes("readonly") || m.includes("read-only")) return "書き込もうとした";
   if (m.includes("syntax error") || m.includes("unrecognized token") || m.includes("incomplete input"))
     return "SQLの文法";
+  if (m.includes("秒で終わらなかった")) return "時間切れ";
+  if (m.includes("結果が大きすぎる")) return "大きすぎる結果";
+  if (m.includes("途中で落ちました")) return "途中で落ちた";
   return "その他";
 }
 /** #252: **値を平文で出してよい項目。**`mcpLog` の芯は「値は元から1文字も出さない」で、

@@ -17,7 +17,7 @@ import { llmConfig } from "./config.js";
 import { log } from "./log.js";
 import { buildMcpServer } from "./mcp.js";
 import { argDetail, argShape, logBody, logError, toolCalls } from "./mcpLog.js";
-import { allowedHostnames, hostnameOf, isAllowedHost, isAllowedOrigin, isBrowserCrossSite } from "./origin.js";
+import { allowedHostnames, hostnameOf, isAllowedHost, isAllowedOrigin, isBackendPath, isBrowserCrossSite } from "./origin.js";
 import { resetPromptState } from "./promptState.js";
 import { assertTimezone } from "./timezone.js";
 import type { Card, ViewEvent } from "./types.js";
@@ -119,11 +119,7 @@ app.use((req, res, next) => {
   // `Sec-Fetch-Site: cross-site` で来るので、全 path に掛けると「よそからURLを開けない」画面になる
   // (Codexレビュー P2)。守る対象は状態を持つ API/MCP/Socket.IO と、書き込みうる method だけ。
   // 静的な GET/HEAD は読み取りのみで、dist の中身は Public リポジトリのビルド成果物 (秘密なし)
-  const guarded =
-    req.path.startsWith("/api/") ||
-    req.path.startsWith("/mcp") ||
-    req.path.startsWith("/socket.io") ||
-    (req.method !== "GET" && req.method !== "HEAD");
+  const guarded = isBackendPath(req.path) || (req.method !== "GET" && req.method !== "HEAD");
   if (!guarded) return next();
   // Sec-Fetch-Site はブラウザが自分で付ける (ページ側から偽装できない)。
   // Origin の付かない `<img src>` のような subresource GET を捕まえるのはこちら
@@ -797,7 +793,7 @@ if (staticMode) {
   // SPA のフォールバック。URLが持つ状態は /p/<id> だけ (#97) だが、個別に列挙すると
   // 経路を足したときにここだけ取り残される。API/MCP/Socket.IO は上で定義済みなので届かない
   app.get("*", (req, res, next) => {
-    if (req.path.startsWith("/api/") || req.path.startsWith("/mcp") || req.path.startsWith("/socket.io")) return next();
+    if (isBackendPath(req.path)) return next();
     res.sendFile(join(STATIC_DIR, "index.html"));
   });
 }

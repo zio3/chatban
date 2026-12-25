@@ -84,3 +84,12 @@ export function isAllowedHost(host: string | undefined | null, allowed: Set<stri
   const name = hostnameOf(host);
   return name !== null && allowed.has(name);
 }
+
+/** 画面 (静的配信) ではなく backend が答える path か。Origin / Sec-Fetch-Site の検査を掛ける範囲を決める。
+ *
+ * **express の経路は大文字小文字を区別しない** (既定) ので、こちらも同じ読み方をする。
+ * 判定と経路で読み方が違うと、経路には届くのに検査の対象から外れる path ができる */
+export function isBackendPath(path: string): boolean {
+  const p = path.toLowerCase();
+  return p.startsWith("/api/") || p.startsWith("/mcp") || p.startsWith("/socket.io");
+}

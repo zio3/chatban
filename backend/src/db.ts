@@ -1,5 +1,6 @@
 import { hooks } from "./hooks.js";
 import { log } from "./log.js";
+import { QUERY_TIMEOUT_MS, runQuery } from "./queryRunner.js";
 import { customLanes, db, projectReadonly } from "./store.js";
 import { PUBLIC_TABLES } from "./publicSchema.js";
 import { decodeUnicodeEscapes } from "./text.js";
@@ -777,59 +778,21 @@ export { PUBLIC_COLUMNS, PUBLIC_TABLES } from "./publicSchema.js";
  * 時間軸で切り出すのがこの関数の動機だったが、**その用途はやらないと決めた** (思想の判断)。
  * 会話を引くのは `searchCards` のキーワード検索 (`chatHits`) だけ。
  * 会話を揮発させる方針 (#72) は変わらない — 常時プロンプトには載せず、聞かれたときだけ掘る */
-export function queryProjectData(sql: string, limit = 200) {
-  return runReadonly(projectReadonly(), sql, limit);
-}
-
-/** 仮想テーブルを見つけて弾いたときの例外。EXPLAIN 自体の失敗と区別するために型で持つ
- * (メッセージで見分けると、文言を直した瞬間に握り潰しへ倒れる) */
-class VirtualTableError extends Error {}
-
-function runReadonly(
-  conn: ReturnType<typeof projectReadonly>,
+export async function queryProjectData(
   sql: string,
-  limit: number
-): { rows: unknown[]; sql: string; truncated: boolean; note?: string } {
+  limit = 200,
+  timeoutMs = QUERY_TIMEOUT_MS
+): Promise<{ rows: unknown[]; sql: string; truncated: boolean; note?: string }> {
   const trimmed = sql.trim().replace(/;\s*$/, "");
   if (!/^(select|with)\b/i.test(trimmed)) throw new Error("SELECT か WITH で始まる読み取りクエリだけ実行できます");
   if (trimmed.includes(";")) throw new Error("複数の文は実行できません");
-  const allowed = PUBLIC_TABLES;
-  // #168: SQLをパースせず、「実在するオブジェクトの名前がSQLに現れたか」で判定する。
-  // 名前の抽出をやめたのは、サブクエリ・CTE・JOIN・別名を正しく拾うには本物のパーサが要るため。
-  // 実在名との突き合わせなら、書き方が何であれ「触れるのは許可したものだけ」が保てる
-  const forbidden = (
-    conn.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view')").all() as { name: string }[]
-  )
-    .map((r) => r.name)
-    .filter((n) => !allowed.includes(n));
-  const hit = forbidden.find((t) => new RegExp(`\\b${t}\\b`, "i").test(trimmed));
-  if (hit) throw new Error(`${hit} は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`);
-  // 上の照合は「sqlite_master に載っているもの」から作るので、**sqlite_master 自身は載らない**。
-  // 旧実装は名前を直書きして閉じていたぶん、ここだけ許可リスト化で取りこぼした (E2Eが拾った)
-  if (/\bsqlite_\w+/i.test(trimmed))
-    throw new Error(
-      `sqlite_ で始まる内部の名前は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`
-    );
-  // **仮想テーブルは名前で数え上げない。**sqlite_master に載らないので実在名の照合では捕まらず、
-  // 名前を並べる方式では「知らないものは開く」から抜け出せない。実際 pragma_* を閉じた直後に
-  // dbstat が残っていた (外部レビュー指摘) — dbstat は全テーブル名とページ構成を返すので、
-  // このPRが塞ごうとしていた settings の存在漏れがそのまま残っていた。
-  //
-  // EXPLAIN すると仮想テーブルへのアクセスは必ず VOpen になる (通常のテーブルは OpenRead)。
-  // 名前ではなく機構で塞ぐので、SQLiteに仮想テーブルが増えても効く。
-  // EXPLAIN は計画を組み立てるだけで問い合わせを実行しない
-  try {
-    const plan = conn.prepare(`EXPLAIN ${trimmed}`).all() as { opcode: string }[];
-    if (plan.some((r) => r.opcode === "VOpen"))
-      throw new VirtualTableError(
-        `仮想テーブル (dbstat / pragma_* など) は参照できません (この窓口から引けるのは ${allowed.join(" / ")} だけです)`
-      );
-  } catch (e) {
-    // 弾いた本人の例外はそのまま上げる。EXPLAIN 自体が失敗したときは握って先へ進める —
-    // 構文エラーなら下の prepare が同じ理由で落ち、そちらの方が直せる材料が多い
-    if (e instanceof VirtualTableError) throw e;
-  }
-  const rows = conn.prepare(trimmed).all() as unknown[];
+  const rows = await runQuery({
+    file: projectReadonly().name,
+    sql: trimmed,
+    maxRows: limit + 1, // 1件余分に読むのは truncated を判定するため
+    allowed: PUBLIC_TABLES,
+    timeoutMs,
+  });
   return queryResult(rows, trimmed, limit);
 }
 
